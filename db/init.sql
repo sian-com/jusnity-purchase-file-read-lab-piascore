@@ -89,7 +89,8 @@ INSERT INTO orders (order_id, buyer_member_id, score_id, status, created_at) VAL
 INSERT INTO access_audit_logs (event_type, actor_member_id, target_ref, decision, reason, created_at) VALUES
     ('login', 1, 'seed:login-2d',   'allowed', 'seed', now() - interval '2 days'),
     ('login', 2, 'seed:login-30d',  'allowed', 'seed', now() - interval '30 days'),
-    ('login', 1, 'seed:login-200d', 'allowed', 'seed', now() - interval '200 days');
+    ('login', 1, 'seed:login-200d', 'allowed', 'seed', now() - interval '200 days'),
+    ('login', 2, 'seed:login-364d', 'allowed', 'seed', now() - interval '364 days');
 
 GRANT CONNECT ON DATABASE store_lab TO store_app;
 GRANT USAGE ON SCHEMA public TO store_app;

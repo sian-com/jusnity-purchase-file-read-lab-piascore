@@ -180,7 +180,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lab Sheet Music Store (hardened solution)", lifespan=lifespan,
+app = FastAPI(title="Lab Score Shop (hardened solution)", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 

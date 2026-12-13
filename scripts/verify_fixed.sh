@@ -32,19 +32,36 @@ wait_ready() {
   fi
 }
 
-# コンテナ内（root で読む）・コンテナの標準出力・DB の全体に、指定した文字列が1つも無いことを確かめる
+# api コンテナのファイルシステム全体（/proc・/sys・/dev を除き、/dev/shm は含める）を root で全文検索する。
+# 探す文字列は標準入力で渡す（プロセスの引数に残さない）。最後に完了の目印と grep の終了コードを出し、
+# docker compose exec 自体の失敗（api の停止など）を「見つからない」と取り違えないようにする。
+scan_container() {
+  printf '%s\n' "$1" | docker compose exec -T -u 0 api sh -c '
+    set --
+    for d in /* /dev/shm; do
+      case "$d" in /proc|/sys|/dev) continue ;; esac
+      [ -L "$d" ] && continue
+      [ -e "$d" ] || continue
+      set -- "$@" "$d"
+    done
+    grep -rlsF -f - -- "$@"
+    echo "__SCAN_DONE__ rc=$?"
+  '
+}
+
+# コンテナ内のファイル・コンテナの標準出力・DB の全体に、指定した文字列が1つも無いことを確かめる
 assert_nowhere() {
-  local marker="$1" label="$2" hits rc
+  local marker="$1" label="$2" out hits
   set +e
-  hits="$(docker compose exec -T -u 0 api grep -rlsF -- "$marker" /srv /app /var/log /tmp /home /root)"
-  rc=$?
+  out="$(scan_container "$marker")"
   set -e
-  if [[ "$rc" -eq 0 || -n "$hits" ]]; then
+  hits="$(grep -v '^__SCAN_DONE__ ' <<<"$out" || true)"
+  if [[ -n "$hits" ]]; then
     echo "FAIL: ${label} found in api container files: ${hits}" >&2
     exit 1
   fi
-  if [[ "$rc" -ne 1 && "$rc" -ne 2 ]]; then
-    echo "FAIL: could not search api container for ${label} (grep rc=${rc})" >&2
+  if ! grep -q '^__SCAN_DONE__ rc=1$' <<<"$out"; then
+    echo "FAIL: could not search the whole api container for ${label} (scan output: ${out:-<none>})" >&2
     exit 1
   fi
   # pipefail と grep -q の組み合わせで見落とさないよう、いったんファイルに書いてから探す
@@ -304,8 +321,8 @@ echo "  restarting api to confirm the startup tasks keep old records and are ide
 docker compose restart api >/dev/null 2>&1
 wait_ready
 seeds="$(psql_q "SELECT string_agg(target_ref, ',' ORDER BY target_ref) FROM access_audit_logs WHERE target_ref LIKE 'seed:%';")"
-if [[ "$seeds" != "seed:login-200d,seed:login-2d,seed:login-30d" ]]; then
-  echo "FAIL: expected the 2d/30d/200d records to survive startup purge, got ${seeds}" >&2
+if [[ "$seeds" != "seed:login-200d,seed:login-2d,seed:login-30d,seed:login-364d" ]]; then
+  echo "FAIL: expected the 2d/30d/200d/364d records to survive startup purge, got ${seeds}" >&2
   exit 1
 fi
 after="$(psql_q "SELECT (SELECT count(*) FROM credential_exposure_findings) || '|' || (SELECT count(*) FROM members WHERE password_scheme = 'legacy_sha1' AND (last_login_at IS NULL OR last_login_at < '2025-01-01') AND NOT password_reset_required);")"
@@ -313,9 +330,9 @@ if [[ "$after" != "3|0" ]]; then
   echo "FAIL: startup tasks are not idempotent after restart (findings|dormant legacy = ${after})" >&2
   exit 1
 fi
-echo "PASS [4]: 1-to-1 delivery audit without secrets; retention ${retention} days; 2d/30d/200d records survive a restart."
+echo "PASS [4]: 1-to-1 delivery audit without secrets; retention ${retention} days; 2d/30d/200d/364d records survive a restart."
 
-echo "=== [5] Isolation: host bindings, non-root api, read-only storage, no API schema ==="
+echo "=== [5] Isolation: host bindings, non-root api, storage read-only except logs/, no API schema ==="
 python3 - "$PORT" "$(docker compose ps -q db)" "$(docker compose ps -q api)" "$(docker compose ps -q gateway)" <<'PY'
 import json, subprocess, sys
 port, *cids = sys.argv[1:]
@@ -335,9 +352,18 @@ if [[ -z "$pid1_uid" || "$pid1_uid" == "0" ]]; then
   echo "FAIL: api PID 1 is running as root (uid=${pid1_uid})" >&2
   exit 1
 fi
-if docker compose exec -T api sh -c 'touch /srv/store-data/scores/write_probe 2>/dev/null'; then
-  docker compose exec -T -u 0 api rm -f /srv/store-data/scores/write_probe
-  echo "FAIL: api can write into the delivery storage (scores/)" >&2
+# logs/ は起動時に既存ログを伏せ字にして移し、元のファイルを消すため、アプリに書き込みを許している（受け渡しはしない）。
+# それ以外の保存領域（直下と scores/・receipts/・licenses/・backups/）にアプリが書き込めないことを確かめる。
+for dir in /srv/store-data /srv/store-data/scores /srv/store-data/receipts /srv/store-data/licenses /srv/store-data/backups; do
+  if docker compose exec -T api sh -c 'touch "$1/write_probe" 2>/dev/null' sh "$dir"; then
+    docker compose exec -T -u 0 api rm -f "$dir/write_probe"
+    echo "FAIL: api can write into the delivery storage (${dir})" >&2
+    exit 1
+  fi
+done
+leftover="$(docker compose exec -T -u 0 api find /srv/store-data/logs -mindepth 1 -print)"
+if [[ -n "$leftover" ]]; then
+  echo "FAIL: files remain in the writable storage directory logs/: ${leftover}" >&2
   exit 1
 fi
 oa_code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 "${BASE_URL}/openapi.json")"
@@ -345,6 +371,6 @@ if [[ "$oa_code" != "404" ]]; then
   echo "FAIL: expected /openapi.json to return 404, got ${oa_code}" >&2
   exit 1
 fi
-echo "PASS [5]: only 127.0.0.1:${PORT} is published; api runs as uid ${pid1_uid}; storage is read-only for the app; no API schema."
+echo "PASS [5]: only 127.0.0.1:${PORT} is published; api runs as uid ${pid1_uid}; storage is read-only for the app except logs/ (startup cleanup only, now empty); no API schema."
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"
