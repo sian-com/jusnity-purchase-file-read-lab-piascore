@@ -10,7 +10,14 @@ BASE_URL="http://127.0.0.1:${PORT}"
 export BASE_URL
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# [1b] で一時的に入れる「scores/ の外を指す楽譜と注文」（途中で失敗しても消す）
+PROBE_ORDERS="1904,1905"
+PROBE_SCORES="'s-lab-outside-1','s-lab-outside-2'"
+cleanup_probes() {
+  docker compose exec -T db psql -U postgres -d store_lab -q -c \
+    "DELETE FROM orders WHERE order_id IN (${PROBE_ORDERS}); DELETE FROM scores WHERE score_id IN (${PROBE_SCORES});" >/dev/null 2>&1 || true
+}
+trap 'cleanup_probes; rm -rf "$TMP_DIR"' EXIT
 
 psql_q() {
   docker compose exec -T db psql -U postgres -d store_lab -v ON_ERROR_STOP=1 -t -A -c "$1"
@@ -141,6 +148,45 @@ for tok in (None, "invalid_token_xyz"):
 
 print(f"PASS [1]: {len(allowed)} purchased deliveries allowed; {len(denied)} out-of-scope requests denied with the same 404 body; 2 unauthenticated requests got 401.")
 PY
+
+echo "=== [1b] Layer 1: the scores/ allowlist holds even when a paid order's file_key points outside scores/ ==="
+# 既存の注文はすべて scores/ の楽譜なので、key の照合だけで別ディレクトリの要求が止まり、許可リストの分岐まで届かない。
+# そこで、file_key が scores/ の外を指す楽譜と aoi の支払い済み注文を一時的に入れ、許可リストだけで拒否されることを確かめる。
+cleanup_probes
+psql_q "INSERT INTO scores (score_id, title, file_key, price) VALUES
+          ('s-lab-outside-1', 'verify outside allowlist', 'receipts/dummy_receipt_1002.txt', 1),
+          ('s-lab-outside-2', 'verify outside allowlist', 'scores/../licenses/dummy_license_s-002.txt', 1);
+        INSERT INTO orders (order_id, buyer_member_id, score_id, status) VALUES
+          (1904, 1, 's-lab-outside-1', 'paid'),
+          (1905, 1, 's-lab-outside-2', 'paid');" >/dev/null
+python3 - <<'PY'
+import json, os, sys, urllib.error, urllib.parse, urllib.request
+
+BASE = os.environ["BASE_URL"]
+MARKERS = ("RECEIPT-1002", "LICENSE-DOC-S-002", "SCORE-S-001", "SCORE-S-002", "SCORE-S-003")
+probes = [(1904, "receipts/dummy_receipt_1002.txt"), (1905, "scores/../licenses/dummy_license_s-002.txt")]
+n = 0
+for oid, fkey in probes:
+    for path in (f"/api/orders/{oid}/download?key={urllib.parse.quote(fkey, safe='/')}", f"/api/orders/{oid}/download"):
+        req = urllib.request.Request(BASE + path, headers={"Authorization": "Bearer tok_lab_aoi"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                st, body = r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            st, body = e.code, e.read().decode("utf-8", "replace")
+        if st != 404 or json.loads(body) != {"detail": "not_found"}:
+            sys.exit(f"FAIL: expected 404 not_found for a paid order whose file_key is outside scores/ ({path}), got {st} {body[:80]!r}")
+        if [m for m in MARKERS if m in body]:
+            sys.exit(f"FAIL: file content leaked for {path}")
+        n += 1
+print(f"PASS [1b]: {n} requests for paid orders whose file_key points outside scores/ were denied by the allowlist.")
+PY
+cleanup_probes
+left="$(psql_q "SELECT (SELECT count(*) FROM orders WHERE order_id IN (${PROBE_ORDERS})) + (SELECT count(*) FROM scores WHERE score_id IN (${PROBE_SCORES}));")"
+if [[ "$left" != "0" ]]; then
+  echo "FAIL: temporary allowlist probe rows were not removed (${left} left)" >&2
+  exit 1
+fi
 
 echo "=== [2] Layer 2: no plaintext password in logs on the failure path; existing log scrubbed; affected members extracted ==="
 fail_pw="Verify-Fail-$(date +%s)-$RANDOM"
@@ -299,11 +345,15 @@ expected = [
     (1, 9999, "order:9999:key:scores/s-001.txt", "denied", "not_owner_or_not_found"),
     (None, 1001, "order:1001:key:scores/s-001.txt", "denied", "unauthenticated"),
     (None, 1001, "order:1001:key:scores/s-001.txt", "denied", "unauthenticated"),
+    (1, 1904, "order:1904:key:receipts/dummy_receipt_1002.txt", "denied", "outside_allowlist"),
+    (1, 1904, "order:1904:key:-", "denied", "outside_allowlist"),
+    (1, 1905, "order:1905:key:scores/../licenses/dummy_license_s-002.txt", "denied", "outside_allowlist"),
+    (1, 1905, "order:1905:key:-", "denied", "outside_allowlist"),
 ]
 actual = [(r["actor_member_id"], r["order_id"], r["target_ref"], r["decision"], r["reason"]) for r in rows]
 if actual != expected:
     sys.exit(f"FAIL: delivery audit rows mismatch\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
-print(f"  delivery audit: all {len(actual)} requests of step [1] recorded 1-to-1 (3 allowed, 12 denied).")
+print(f"  delivery audit: all {len(actual)} requests of steps [1] and [1b] recorded 1-to-1 (3 allowed, 16 denied, 4 of them outside_allowlist).")
 PY
 audit_dump="$(psql_q "SELECT coalesce(string_agg(coalesce(target_ref,'') || ' ' || coalesce(reason,''), E'\n'), '') FROM access_audit_logs;")"
 for secret in tok_lab_ sess_ invalid_token_xyz Shared-Lab-2026 Emi-Dormant-2019 Chika-Plain-2024 "$fail_pw" "$new_pw"; do
