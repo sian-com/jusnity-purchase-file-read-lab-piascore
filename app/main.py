@@ -69,7 +69,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lab Sheet Music Store (vulnerable main)", lifespan=lifespan)
+app = FastAPI(title="Lab Score Shop (vulnerable main)", lifespan=lifespan)
 
 
 def legacy_hash(password: str) -> str:

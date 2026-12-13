@@ -146,10 +146,10 @@ if [[ "$dl_rows" != "0" ]]; then
   echo "FAIL: expected no delivery audit rows on main, got ${dl_rows}" >&2
   exit 1
 fi
-old_rows="$(psql_q "SELECT count(*) FROM access_audit_logs WHERE target_ref IN ('seed:login-30d','seed:login-200d');")"
+old_rows="$(psql_q "SELECT count(*) FROM access_audit_logs WHERE target_ref IN ('seed:login-30d','seed:login-200d','seed:login-364d');")"
 recent_rows="$(psql_q "SELECT count(*) FROM access_audit_logs WHERE target_ref = 'seed:login-2d';")"
 if [[ "$old_rows" != "0" || "$recent_rows" != "1" ]]; then
-  echo "FAIL: expected 30d/200d seed records purged and 2d kept (old=${old_rows}, recent=${recent_rows})" >&2
+  echo "FAIL: expected 30d/200d/364d seed records purged and 2d kept (old=${old_rows}, recent=${recent_rows})" >&2
   exit 1
 fi
 echo "  REPRODUCED: 9 delivery requests left 0 audit rows; records older than 3 days were purged at startup."
