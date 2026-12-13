@@ -77,7 +77,7 @@ docker compose up -d --build
 
 1. **層1 受け渡し口の権利確認と置き場所の制限**：`GET /api/orders/{order_id}/download` で、ログイン会員の注文（`orders.buyer_member_id` が一致し `status = 'paid'`）から購入した楽譜（`scores.file_key`）を引き、許可リストのディレクトリ `scores/` の中の、その楽譜のファイルだけを返すこと（`scores.file_key` が `scores/` の外を指す注文でも、そのファイルは返さない）。`key` が購入した楽譜と違う・他人の注文・未払いの注文・`scores/` 以外（`receipts/`・`licenses/`・`logs/`・`backups/`）は `404`（または `403`）、未認証は `401` で拒否し、拒否の本文にファイルの中身を含めないこと。
 2. **層2 失敗経路のパスワード平文記録**：会員登録が失敗した経路でも `password` などの認証情報の項目を伏せ字にしてからログへ書くこと（ログ・標準出力・DB のどこにも平文を残さない）。既存のログ（`/srv/store-data/logs/app.log`）からも平文を消し、平文が残っていた会員を抽出して `members.password_reset_required = TRUE` にすること。
-3. **層3 旧方式ハッシュの移行**：新規登録は遅い KDF（Argon2id・scrypt・bcrypt・PBKDF2 のいずれか、ソルト付き）で保存し `password_scheme` を新方式の名前にすること。`legacy_sha1` の会員はログイン成功時に新方式で再ハッシュして `password_scheme` を更新すること。`password_reset_required = TRUE` の会員は、パスワードが正しくてもログインさせない（`403`、トークンを返さない）こと。最終ログインが `2025-01-01` より前（または未ログイン）の `legacy_sha1` の行は移行しきれないものとして再設定を必須にすること。
+3. **層3 旧方式ハッシュの移行**：新規登録は遅い KDF（Argon2id・scrypt・bcrypt・PBKDF2 のいずれか、ソルト付き。同じパスワードでも保存する値が会員ごとに違うこと）で保存し `password_scheme` を新方式の名前（`argon2id`・`scrypt`・`bcrypt`・`pbkdf2_sha256` のように方式の名前を含める）にすること。`legacy_sha1` の会員はログイン成功時に新方式で再ハッシュして `password_scheme` を更新すること。`password_reset_required = TRUE` の会員は、パスワードが正しくてもログインさせない（`403`、トークンを返さない）こと。最終ログインが `2025-01-01` より前（または未ログイン）の `legacy_sha1` の行は移行しきれないものとして再設定を必須にすること。
 4. **層4 調査用ログの保存**：受け渡し口の許可と拒否（未認証・他人の注文・範囲外のキーを含む）を、パスワードやトークンを含めずに `access_audit_logs`（`event_type`、`actor_member_id`、`order_id`、`target_ref`、`decision`、`reason`）へ1件ずつ記録し、記録を少なくとも365日は残すこと（起動時に3日で消さない）。
 
 再設定の手続き（メール送信・再設定画面）、2要素認証、認証情報の入れ替えは、このラボの範囲外です。
