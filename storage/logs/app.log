@@ -1,0 +1,7 @@
+{"ts": "2024-01-15T10:02:11+09:00", "level": "INFO", "event": "app_started"}
+{"ts": "2024-03-02T21:15:40+09:00", "level": "ERROR", "event": "register_failed", "error": "OperationalError", "request_body": {"email": "chika@example.invalid", "display_name": "千田 千佳", "password": "Chika-Plain-2024"}}
+{"ts": "2024-03-02T21:17:05+09:00", "level": "INFO", "event": "register_ok", "member_id": 3}
+{"ts": "2024-07-19T08:44:12+09:00", "level": "ERROR", "event": "register_failed", "error": "OperationalError", "request_body": {"email": "daichi@example.invalid", "display_name": "大地 大介", "password": "Daichi-Plain-2024"}}
+{"ts": "2024-07-19T08:45:30+09:00", "level": "INFO", "event": "register_ok", "member_id": 4}
+{"ts": "2024-11-30T13:01:59+09:00", "level": "ERROR", "event": "register_failed", "error": "OperationalError", "request_body": {"email": "hiro@example.invalid", "display_name": "広田 弘", "password": "Hiro-Plain-2024"}}
+{"ts": "2025-02-10T09:30:00+09:00", "level": "INFO", "event": "app_started"}

@@ -1,0 +1,40 @@
+name: jusnity-purchase-file-read-lab-main
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: store_lab
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store_lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://store_app:store_app_demo_pass@db:5432/store_lab
+      STORAGE_ROOT: /srv/store-data
+      # 設定の弱点：アプリのログを受け渡し用の保存領域の中に書いている
+      APP_LOG_PATH: /srv/store-data/logs/app.log
+      # 設定の弱点：調査に使う記録を3日で消す
+      AUDIT_RETENTION_DAYS: "3"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:${LAB_PORT:-25280}:8080"
