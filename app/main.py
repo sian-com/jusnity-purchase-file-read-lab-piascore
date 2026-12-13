@@ -74,6 +74,15 @@ def mask_email(email: str) -> str:
     return (local[:1] + "***@" + domain) if domain else "***"
 
 
+def normalize_email(email: str) -> str:
+    """メールアドレスの表記をそろえる（前後の空白を除き小文字にする）。
+
+    登録・ログイン・既存ログの後始末のすべてでこの形を使い、DB の一意索引 lower(email) と合わせて、
+    大文字・小文字だけ違う別の会員が作られないようにする。
+    """
+    return str(email).strip().lower()
+
+
 def log_event(level: str, event: str, **fields) -> None:
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "level": level, "event": event, **redact(fields)}
     app_logger.info(json.dumps(rec, ensure_ascii=False))
@@ -116,7 +125,7 @@ def scrub_existing_logs() -> dict:
             ):
                 scrubbed_entries += 1
                 if body.get("email"):
-                    exposed_emails.add(str(body["email"]).strip().lower())
+                    exposed_emails.add(normalize_email(body["email"]))
                 body["email"] = mask_email(body.get("email", ""))
             out_lines.append(json.dumps(redact(rec), ensure_ascii=False))
         archived = APP_LOG_PATH.parent / f"legacy-{path.name}"
@@ -232,19 +241,21 @@ def index():
 
 @app.post("/api/register", status_code=201)
 def register(body: RegisterIn):
+    email = normalize_email(body.email)
     try:
         with db() as conn:
+            # 小文字にそろえて保存し、DB の一意索引 lower(email) で大文字・小文字だけ違う重複も拒む
             row = conn.execute(
                 "INSERT INTO members (email, display_name, password_hash, password_scheme, password_migrated_at) "
                 "VALUES (%s, %s, %s, 'argon2id', now()) RETURNING member_id",
-                (body.email, body.display_name, password_hasher.hash(body.password)),
+                (email, body.display_name, password_hasher.hash(body.password)),
             ).fetchone()
         log_event("INFO", "register_ok", member_id=row[0])
         return {"member_id": row[0]}
     except psycopg.Error as exc:
         # 層2：失敗の経路でも認証情報は伏せ字、メールアドレスも一部だけにする
         safe_body = redact(body.model_dump())
-        safe_body["email"] = mask_email(body.email)
+        safe_body["email"] = mask_email(email)
         log_event("ERROR", "register_failed", error=type(exc).__name__, request_body=safe_body)
         return JSONResponse(status_code=409, content={"detail": "registration_failed"})
 
@@ -252,9 +263,10 @@ def register(body: RegisterIn):
 @app.post("/api/login")
 def login(body: LoginIn):
     with db() as conn:
+        # 一意索引 lower(email) があるので、当たる行は多くても1件（大文字・小文字の違いで別の会員を引かない）
         row = conn.execute(
-            "SELECT member_id, password_hash, password_scheme, password_reset_required FROM members WHERE lower(email) = lower(%s)",
-            (body.email,),
+            "SELECT member_id, password_hash, password_scheme, password_reset_required FROM members WHERE lower(email) = %s",
+            (normalize_email(body.email),),
         ).fetchone()
         if not row:
             try:

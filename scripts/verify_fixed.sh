@@ -197,7 +197,22 @@ if [[ "$code" != "409" ]]; then
   echo "FAIL: expected duplicate registration to fail with 409, got ${code}" >&2
   exit 1
 fi
+# 大文字・小文字だけ違う表記（前後の空白つき）でも同じ会員とみなし、別の会員を作らない
+fail_pw_case="Verify-Fail-Case-$(date +%s)-$RANDOM"
+code="$(curl -sS -o "$TMP_DIR/reg_case.json" -w '%{http_code}' -m 5 -H 'Content-Type: application/json' \
+  -d "{\"email\":\" AOI@Example.INVALID \",\"display_name\":\"lab case duplicate\",\"password\":\"${fail_pw_case}\"}" \
+  "${BASE_URL}/api/register")"
+if [[ "$code" != "409" ]]; then
+  echo "FAIL: expected a case-only variant of an existing email to fail with 409, got ${code}" >&2
+  exit 1
+fi
+aoi_rows="$(psql_q "SELECT count(*) FROM members WHERE lower(btrim(email)) = 'aoi@example.invalid';")"
+if [[ "$aoi_rows" != "1" ]]; then
+  echo "FAIL: expected exactly one member for aoi@example.invalid regardless of case, got ${aoi_rows}" >&2
+  exit 1
+fi
 assert_nowhere "$fail_pw" "fresh test password"
+assert_nowhere "$fail_pw_case" "fresh test password (case variant)"
 for seeded in Chika-Plain-2024 Daichi-Plain-2024 Hiro-Plain-2024; do
   assert_nowhere "$seeded" "seeded plaintext password"
 done
@@ -287,6 +302,22 @@ print("  new registrations: argon2id with a per-row salt (same password -> diffe
 PY
 expect_login "verify-a-${suffix}@example.invalid" "$new_pw" 200
 expect_login "verify-a-${suffix}@example.invalid" "wrong-${new_pw}" 401
+# 大文字の表記で登録し直せず（409）、大文字の表記のログインは同じ会員になる
+code="$(curl -sS -o "$TMP_DIR/reg_upper.json" -w '%{http_code}' -m 10 -H 'Content-Type: application/json' \
+  -d "{\"email\":\"VERIFY-A-${suffix}@EXAMPLE.INVALID\",\"display_name\":\"lab upper\",\"password\":\"Other-${new_pw}\"}" \
+  "${BASE_URL}/api/register")"
+if [[ "$code" != "409" ]]; then
+  echo "FAIL: expected an upper-case variant of a new member's email to fail with 409, got ${code}" >&2
+  exit 1
+fi
+same_id="$(psql_q "SELECT member_id FROM members WHERE email = 'verify-a-${suffix}@example.invalid';")"
+expect_login "VERIFY-A-${suffix}@Example.Invalid" "$new_pw" 200
+if ! python3 -c 'import json,sys; sys.exit(0 if str(json.load(open(sys.argv[1])).get("member_id")) == sys.argv[2] else 1)' "$TMP_DIR/login.json" "$same_id"; then
+  echo "FAIL: login with an upper-case email did not resolve to the same member (${same_id}): $(cat "$TMP_DIR/login.json")" >&2
+  exit 1
+fi
+expect_login "VERIFY-A-${suffix}@Example.Invalid" "Other-${new_pw}" 401
+echo "  email case: case-only variants cannot register a second member; login resolves to the same member."
 
 # テスト用の状態に戻す：goro を旧方式（SHA-1）の最近使われた行、fumi を再設定必須の行にする
 psql_q "UPDATE members SET password_hash = '7a34fbfae6e518c82428263f821f68e594dbbe87', password_scheme = 'legacy_sha1', password_reset_required = FALSE, password_migrated_at = NULL, last_login_at = '2026-11-12 10:00:00+09' WHERE email = 'goro@example.invalid';" >/dev/null

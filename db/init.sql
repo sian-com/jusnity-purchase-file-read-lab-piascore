@@ -15,6 +15,9 @@ CREATE TABLE members (
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- メールアドレスは大文字・小文字を区別せずに一意にする（ログインの照会 lower(email) と同じ基準）
+CREATE UNIQUE INDEX members_email_lower_key ON members (lower(email));
+
 CREATE TABLE sessions (
     token      TEXT PRIMARY KEY,
     member_id  INTEGER NOT NULL REFERENCES members(member_id),
