@@ -17,32 +17,29 @@
 
 | ブランチ | 中身 | スクリプト | 用途 |
 |---|---|---|---|
-| `main`（現在） | **脆弱な構成のみ** | `scripts/reproduce.sh`（`main` 専用。4層の欠陥を再現） | 欠陥の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
-| `solution` | **多層修正済み構成 ＋ 厳密検証スクリプト** | `scripts/verify_fixed.sh`（`solution` 専用。4層の修正を1件ずつ検証） | 修正後の答え合わせ用（`git checkout solution` で確認） |
+| `main` | **脆弱な構成のみ** | `scripts/reproduce.sh`（`main` 専用。4層の欠陥を再現） | 欠陥の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
+| `solution`（現在） | **多層修正済み構成 ＋ 厳密検証スクリプト** | `scripts/verify_fixed.sh`（`solution` 専用。4層の修正を1件ずつ検証） | 修正後の答え合わせ用（`git checkout solution` で確認） |
 
-## 構成図（`main` ブランチ）
+## 構成図（`solution` ブランチ）
 
 ```text
 [ブラウザ / curl]
-   │  127.0.0.1:25280 だけに公開
+   │  127.0.0.1:25280 だけに公開（api と db はホストへ公開しない。db は内部ネットワークのみ）
    ▼
-[Nginx gateway :8080] ──▶ [FastAPI api :8000] ──▶ [PostgreSQL db]（members / sessions / scores / orders / access_audit_logs）
-                              │
-                              ▼  同じ保存領域 /srv/store-data（すべて教材用のダミー）
-                              ├─ scores/    購入された楽譜（受け渡してよいのはここだけ）
-                              ├─ receipts/  発行済みの領収書（dummy_receipt_*.txt）
-                              ├─ licenses/  販売者の利用許諾書類（dummy_license_*.txt）
-                              ├─ backups/   データベースのバックアップ断片
-                              └─ logs/      アプリのログ（app.log）
+[Nginx gateway :8080] ──▶ [FastAPI api :8000（非 root）] ──▶ [PostgreSQL db]
+                              │                                   ├ access_audit_logs（受け渡しの許可・拒否、400日保存）
+                              │                                   └ credential_exposure_findings（平文が残っていた人の抽出結果）
+                              ├─ /srv/store-data（アプリからは読み取りのみ）
+                              │    └ scores/ だけが受け渡しの許可リスト。receipts/・licenses/・backups/ は返さない
+                              └─ /var/log/lab-app（保存領域の外）
+                                   ├ app.log        … 失敗経路でも password は [REDACTED]、メールは一部だけ
+                                   └ legacy-app.log … 起動時に既存ログの平文を伏せ字にして移したもの
 
-層1 GET /api/orders/{order_id}/download?key=<相対パス>
-    ・注文の持ち主・支払い状態・購入した楽譜と照合せず、key を保存領域の相対パスとして返す
-    ・../ で外へ出ることは止めているが、receipts/・licenses/・logs/・backups/ の別ディレクトリには届く
-層2 POST /api/register の失敗経路が要求本文（パスワードを含む）を丸ごと logs/app.log に書く
-    ・既存の app.log にも過去の登録失敗で残った平文が3件ある（会員2名＋未登録1件）
-層3 パスワードはソルトなしの SHA-1（legacy_sha1）。新規登録も旧方式、ログインしても移し替えない
-    ・password_reset_required の列はあるがログインで見ていない。長く使われていない旧方式の行もそのまま使える
-層4 受け渡し口の許可・拒否を access_audit_logs に記録せず、起動時に3日より古い記録を消す
+層1 注文ID → この会員の支払い済み注文 → 購入した楽譜の file_key → scores/ の許可リスト、の順に引いたファイルだけを返す。
+    key の食い違い・他人の注文・未払い・別ディレクトリはすべて同じ 404 {"detail":"not_found"}、未認証は 401
+層2 失敗経路も伏せ字。起動時に既存ログの平文3件を伏せ字にして保存領域の外へ移し、該当会員2名を再設定必須にする
+層3 新規登録は Argon2id。legacy_sha1 はログイン成功時に再ハッシュ。再設定必須・最終ログインが 2025-01-01 より前の旧方式の行は 403
+層4 受け渡しの許可・拒否を理由つきで1件ずつ記録（パスワード・トークンは含めない）。保存期間は400日
 ```
 
 ## 公式発表の事実と教材用に創作した実装の境界
@@ -62,37 +59,37 @@
 - **コマンド**：`curl`、`bash`、`python3`
 - **ポート変更**：環境変数 `LAB_PORT`（既定 `25280`）で変更できます（`.env` ではなくシェル環境変数で Compose とスクリプトの双方に渡してください）。公開先は常に `127.0.0.1` だけです。
 
-## 演習の手順
-
-### 1. 脆弱構成を起動して欠陥を再現する（`main`）
+## 答え合わせの手順（`solution`）
 
 ```bash
 docker compose up -d --build
-./scripts/reproduce.sh
+./scripts/verify_fixed.sh
+docker compose down -v
 ```
 
-`reproduce.sh` は事前発行の演習用セッション（`tok_lab_aoi` / `tok_lab_bravo`）と、その場で作る架空のテスト値だけを使います。
+`verify_fixed.sh` は次を1件ずつ確かめます（何度流しても同じ結果になるよう、層3で使う会員は毎回テスト用の状態に戻してから検証します）。
 
-### 2. 4つの層を修正する
+1. **層1**：購入済みの3件だけが `200`。別ディレクトリ・未購入の楽譜・他人の注文・未払い・存在しない注文の10件は同じ `404` で、本文にファイルの中身が無い。未認証・無効なセッションは `401`。
+2. **層2**：登録失敗で送ったテスト用パスワードが、コンテナ内のファイル（root で全文検索）・標準出力・DB のどこにも無い。既存ログの平文3件も無く、保存領域の外へ伏せ字で移っている。抽出結果が3件（会員2名＋未登録1件）で、会員2名が再設定必須。
+3. **層3**：新規登録が Argon2id（同じパスワードでも値が違う）。旧方式の会員がログイン成功時に Argon2id へ移り、失敗したログインでは移らない。再設定必須・休眠・平文が残っていた会員は正しいパスワードでも `403 password_reset_required`。
+4. **層4**：層1の15件の要求が `access_audit_logs` に1対1で記録され、パスワード・トークンを含まない。保存期間は365日以上で、api を再起動しても2日・30日・200日前の記録が残り、起動時の処理を繰り返しても結果が変わらない。
+5. **隔離**：公開ポートは `127.0.0.1:25280` だけ、api は非 root、保存領域はアプリから書き込めない、API スキーマ（`/openapi.json`）は返さない。
 
-1. **層1 受け渡し口の権利確認と置き場所の制限**：`GET /api/orders/{order_id}/download` で、ログイン会員の注文（`orders.buyer_member_id` が一致し `status = 'paid'`）から購入した楽譜（`scores.file_key`）を引き、許可リストのディレクトリ `scores/` の中の、その楽譜のファイルだけを返すこと。`key` が購入した楽譜と違う・他人の注文・未払いの注文・`scores/` 以外（`receipts/`・`licenses/`・`logs/`・`backups/`）は `404`（または `403`）、未認証は `401` で拒否し、拒否の本文にファイルの中身を含めないこと。
-2. **層2 失敗経路のパスワード平文記録**：会員登録が失敗した経路でも `password` などの認証情報の項目を伏せ字にしてからログへ書くこと（ログ・標準出力・DB のどこにも平文を残さない）。既存のログ（`/srv/store-data/logs/app.log`）からも平文を消し、平文が残っていた会員を抽出して `members.password_reset_required = TRUE` にすること。
-3. **層3 旧方式ハッシュの移行**：新規登録は遅い KDF（Argon2id・scrypt・bcrypt・PBKDF2 のいずれか、ソルト付き）で保存し `password_scheme` を新方式の名前にすること。`legacy_sha1` の会員はログイン成功時に新方式で再ハッシュして `password_scheme` を更新すること。`password_reset_required = TRUE` の会員は、パスワードが正しくてもログインさせない（`403`、トークンを返さない）こと。最終ログインが `2025-01-01` より前（または未ログイン）の `legacy_sha1` の行は移行しきれないものとして再設定を必須にすること。
-4. **層4 調査用ログの保存**：受け渡し口の許可と拒否（未認証・他人の注文・範囲外のキーを含む）を、パスワードやトークンを含めずに `access_audit_logs`（`event_type`、`actor_member_id`、`order_id`、`target_ref`、`decision`、`reason`）へ1件ずつ記録し、記録を少なくとも365日は残すこと（起動時に3日で消さない）。
+`main` ブランチの `scripts/reproduce.sh` をこの構成に流すと、再現できずに失敗（終了コード 1）します。
 
-再設定の手続き（メール送信・再設定画面）、2要素認証、認証情報の入れ替えは、このラボの範囲外です。
-
-### 3. 停止・ブランチ切り替え・答え合わせ（`solution`）
+### 脆弱構成で演習する場合（`main`）
 
 `main` と `solution` は Compose プロジェクト名を分けているため（`jusnity-purchase-file-read-lab-main` / `jusnity-purchase-file-read-lab-solution`）、**ブランチを切り替える前に必ず現在のブランチ側で `docker compose down -v` を実行してポートとボリュームを解放してください**。
 
 ```bash
 docker compose down -v
-git checkout solution
+git checkout main
 docker compose up -d --build
-./scripts/verify_fixed.sh
+./scripts/reproduce.sh
 docker compose down -v
 ```
+
+修正の課題（4つの層）は `main` ブランチの README に書いてあります。再設定の手続き（メール送信・再設定画面）、2要素認証、認証情報の入れ替えは、このラボの範囲外です。
 
 ## 関連リンク（Jusnity）
 

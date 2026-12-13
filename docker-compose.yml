@@ -1,4 +1,4 @@
-name: jusnity-purchase-file-read-lab-main
+name: jusnity-purchase-file-read-lab-solution
 
 services:
   db:
@@ -9,6 +9,8 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store_lab"]
       interval: 2s
@@ -22,13 +24,20 @@ services:
     environment:
       DATABASE_URL: postgresql://store_app:store_app_demo_pass@db:5432/store_lab
       STORAGE_ROOT: /srv/store-data
-      # 設定の弱点：アプリのログを受け渡し用の保存領域の中に書いている
-      APP_LOG_PATH: /srv/store-data/logs/app.log
-      # 設定の弱点：調査に使う記録を3日で消す
-      AUDIT_RETENTION_DAYS: "3"
+      # 層2：アプリのログは受け渡し用の保存領域の外に書く
+      APP_LOG_PATH: /var/log/lab-app/app.log
+      # 層3：この日より前から使われていない旧方式の行は再設定を必須にする（教材の値）
+      LEGACY_HASH_CUTOFF: "2025-01-01"
+      # 層4：調査に使う記録を400日残す（教材の値）
+      AUDIT_RETENTION_DAYS: "400"
     depends_on:
       db:
         condition: service_healthy
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -38,3 +47,10 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-25280}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true

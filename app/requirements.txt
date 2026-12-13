@@ -2,3 +2,4 @@ fastapi==0.115.12
 pydantic==2.10.6
 uvicorn==0.34.0
 psycopg[binary]==3.2.6
+argon2-cffi==23.1.0

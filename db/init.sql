@@ -11,6 +11,7 @@ CREATE TABLE members (
     password_scheme         TEXT NOT NULL,
     password_reset_required BOOLEAN NOT NULL DEFAULT FALSE,
     last_login_at           TIMESTAMPTZ,
+    password_migrated_at    TIMESTAMPTZ,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -44,6 +45,18 @@ CREATE TABLE access_audit_logs (
     decision        TEXT NOT NULL,
     reason          TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX access_audit_logs_created_at_idx ON access_audit_logs (created_at);
+
+-- 層2（solution）：失敗時ログに平文が残っていた人の抽出結果（パスワードそのものは持たない）
+CREATE TABLE credential_exposure_findings (
+    finding_id  SERIAL PRIMARY KEY,
+    email       TEXT NOT NULL,
+    member_id   INTEGER REFERENCES members(member_id),
+    source      TEXT NOT NULL,
+    detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (email, source)
 );
 
 -- 旧方式（ソルトなしの高速ハッシュ）のまま保存された会員。
